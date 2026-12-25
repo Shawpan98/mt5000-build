@@ -20,12 +20,14 @@ jobs:
 
       - name: 拉源码并叠补丁
         run: |
+          git config --global user.name "github-actions"
+          git config --global user.email "actions@users.noreply.github.com"
           git clone --filter=blob:none https://github.com/immortalwrt/immortalwrt.git
           cd immortalwrt
           git checkout master
           git remote add gl https://github.com/GLiNet-Tech/openwrt.git
           git fetch --depth=20 gl mt5000
-          git cherry-pick 3f967f9cd~4..3f967f9cd   # 5 个 commit
+          git cherry-pick 3f967f9cd~4..3f967f9cd
           git log --oneline -6
 
       - name: 生成配置
