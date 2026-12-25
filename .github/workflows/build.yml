@@ -1,0 +1,56 @@
+name: build-mt5000
+on:
+  workflow_dispatch:          # 手动点按钮触发
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write         # 允许发 Release
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 准备环境
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential libncurses-dev gawk git \
+            unzip zlib1g-dev libssl-dev python3 python3-setuptools rsync \
+            wget file cpio swig
+          df -h /                # 确认磁盘够
+
+      - name: 拉源码并叠补丁
+        run: |
+          git clone --filter=blob:none https://github.com/immortalwrt/immortalwrt.git
+          cd immortalwrt
+          git checkout master
+          git remote add gl https://github.com/GLiNet-Tech/openwrt.git
+          git fetch --depth=20 gl mt5000
+          git cherry-pick 3f967f9cd~4..3f967f9cd   # 5 个 commit
+          git log --oneline -6
+
+      - name: 生成配置
+        run: |
+          cd immortalwrt
+          echo 'CONFIG_TARGET_mediatek=y' > .config
+          echo 'CONFIG_TARGET_mediatek_filogic=y' >> .config
+          echo 'CONFIG_TARGET_mediatek_filogic_DEVICE_glinet_gl-mt5000=y' >> .config
+          echo 'CONFIG_TARGET_MULTI_PROFILE=n' >> .config
+          make defconfig
+          ./scripts/feeds update -a
+          ./scripts/feeds install -a
+          make defconfig
+
+      - name: 编译
+        run: |
+          cd immortalwrt
+          make -j$(nproc) download
+          make -j$(nproc) V=s || make -j1 V=s   # 失败后单线程重跑，日志更清楚
+
+      - name: 上传固件
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: build-${{ github.run_number }}
+          files: |
+            immortalwrt/bin/targets/mediatek/filogic/*sysupgrade.bin
+            immortalwrt/bin/targets/mediatek/filogic/*factory.bin
+            immortalwrt/bin/targets/mediatek/filogic/sha256sums
