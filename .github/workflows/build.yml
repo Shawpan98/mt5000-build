@@ -30,23 +30,38 @@ jobs:
           git fetch --depth=20 gl mt5000
 
           for c in $(git rev-list --reverse 3f967f9cd~4..3f967f9cd); do
-            echo ">>> cherry-pick $c"
-            if ! git cherry-pick $c; then
-              echo "=== 冲突文件 ==="
-              git diff --name-only --diff-filter=U || true
-              ours=$(git diff --name-only --diff-filter=U \
-                | grep -E '^target/linux/(generic/(hack|pending)-6\.18|mediatek/patches-6\.18)/' || true)
-              if [ -z "$ours" ]; then
-                echo "!!! 需要人工解决的冲突，停下"
-                exit 1
-              fi
-              echo ">>> 这些是无意义的行号冲突，取 ImmortalWrt 版本:"
-              echo "$ours"
-              echo "$ours" | xargs git checkout --ours --
-              git add -A
-              git -c core.editor=true cherry-pick --continue
-            fi
-          done
+                      echo ">>> cherry-pick $c"
+                      if git cherry-pick $c; then continue; fi
+                      echo "=== 冲突文件 ==="
+                      git diff --name-only --diff-filter=U
+                      bad=0
+                      for f in $(git diff --name-only --diff-filter=U); do
+                        case "$f" in
+                          target/linux/generic/hack-6.18/*|target/linux/generic/pending-6.18/*|target/linux/mediatek/patches-6.18/*)
+                            echo "行号型冲突取 ours: $f"
+                            git checkout --ours -- "$f"
+                            ;;
+                          target/linux/mediatek/filogic/base-files/etc/board.d/02_network)
+                            git checkout --ours -- "$f"
+                            python3 -c '
+          p="target/linux/mediatek/filogic/base-files/etc/board.d/02_network"
+          s=open(p).read()
+          n="\tmercusys,h90x-v1|\\\n"
+          assert s.count(n)==1, s.count(n)
+          open(p,"w").write(s.replace(n,"\tglinet,gl-mt5000|\\\n"+n,1))
+          print("02_network: gl-mt5000 inserted")
+          '
+                            ;;
+                          *)
+                            echo "!!! 未预期冲突: $f"
+                            bad=1
+                            ;;
+                        esac
+                      done
+                      if [ "$bad" = 1 ]; then exit 1; fi
+                      git add -A
+                      git -c core.editor=true cherry-pick --continue
+                    done
           git log --oneline -6
 
       - name: 生成配置
