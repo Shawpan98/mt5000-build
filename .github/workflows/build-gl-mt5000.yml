@@ -11,10 +11,6 @@ on:
         description: "编译成功后发布到 Release"
         type: boolean
         default: true
-  push:
-    paths:
-      - ".github/workflows/build-gl-mt5000.yml"
-      - "scripts/**"
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
