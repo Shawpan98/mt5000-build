@@ -11,6 +11,10 @@ on:
         description: "编译成功后发布到 Release"
         type: boolean
         default: true
+  push:
+    paths:
+      - ".github/workflows/build-gl-mt5000.yml"
+      - "scripts/**"
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -76,8 +80,20 @@ jobs:
             ../board.diff
           git status --short
 
+      - name: 更新 751 硬件配置补丁（容忍失败）
+        working-directory: iw
+        run: |
+          git apply -v --include='target/linux/mediatek/patches-6.18/751-*' ../board.diff \
+            || echo "::warning::751 补丁未更新，靠 patch 的偏移容忍处理"
+
       - name: 写入 board.d 映射并校验
         run: python3 "$GITHUB_WORKSPACE/scripts/patch-board.py" iw
+
+      - name: 安装 feeds（luci 等默认包依赖）
+        working-directory: iw
+        run: |
+          ./scripts/feeds update -a
+          ./scripts/feeds install -a
 
       - name: 生成 .config
         working-directory: iw
@@ -86,12 +102,17 @@ jobs:
             'CONFIG_TARGET_mediatek=y' \
             'CONFIG_TARGET_mediatek_filogic=y' \
             'CONFIG_TARGET_mediatek_filogic_DEVICE_glinet_gl-mt5000=y' \
-            'CONFIG_TARGET_DEVICE_mediatek_filogic_DEVICE_glinet_gl-mt5000=y' \
-            'CONFIG_PACKAGE_luci=y' \
-            'CONFIG_PACKAGE_luci-ssl=y' > .config
+            'CONFIG_PACKAGE_luci=y' > .config
           make defconfig
-          grep -q '^CONFIG_TARGET_DEVICE_mediatek_filogic_DEVICE_glinet_gl-mt5000=y' .config \
-            || { echo "!! 设备未被选中，检查 filogic.mk 是否生效"; exit 1; }
+          # 单 profile 构建：真正的设备符号是 choice 里的 TARGET_<target>_<subtarget>_DEVICE_<dev>，
+          # TARGET_DEVICE_... 形式只在 CONFIG_TARGET_MULTI_PROFILE=y（buildbot）时才存在
+          if ! grep -q '^CONFIG_TARGET_mediatek_filogic_DEVICE_glinet_gl-mt5000=y' .config; then
+            echo "::error::设备未被选中"
+            grep -i 'gl-mt5000' .config || echo "( .config 中无 gl-mt5000 )"
+            grep -n 'gl-mt5000' tmp/.config-target.in | head -20 || echo "( .config-target.in 中无 gl-mt5000 → filogic.mk 没被解析 )"
+            exit 1
+          fi
+          grep -q '^CONFIG_PACKAGE_luci=y' .config || echo "::warning::luci 未选中"
           cp .config ../config.seed
 
       - name: 下载源码包
