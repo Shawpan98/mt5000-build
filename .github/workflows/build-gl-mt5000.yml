@@ -1,0 +1,121 @@
+name: Build ImmortalWrt GL-MT5000
+
+on:
+  workflow_dispatch:
+    inputs:
+      keep_config:
+        description: "同时上传生成后的 .config"
+        type: boolean
+        default: true
+  push:
+    paths:
+      - ".github/workflows/build-gl-mt5000.yml"
+      - "scripts/**"
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  IW_REPO: https://github.com/immortalwrt/immortalwrt.git
+  IW_BRANCH: master
+  # 网络部分：#27052（RTL8366UB DSA 驱动 + mtk native special tag）—— 实测在 ImmortalWrt master 上全部 hunk 可干净应用
+  PR_NET: https://github.com/openwrt/openwrt/pull/27052.diff
+  # 板级部分：#24237（GL-MT5000 设备树 / 镜像定义 / DSA config / platform.sh / PPE offload）
+  PR_BOARD: https://github.com/openwrt/openwrt/pull/24237.diff
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 清理磁盘（释放约 20G）
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc \
+                      /opt/hostedtoolcache /usr/local/share/boost /usr/lib/jvm
+          df -h /
+
+      - name: 安装编译依赖
+        run: |
+          sudo apt-get update
+          sudo apt-get -y install build-essential clang flex bison g++ gawk \
+            gcc-multilib g++-multilib gettext git libncurses-dev libssl-dev \
+            python3-setuptools rsync swig unzip zlib1g-dev libelf-dev file wget zstd
+
+      - name: 克隆 ImmortalWrt（master，内核 6.18）
+        run: git clone --depth 1 -b "$IW_BRANCH" "$IW_REPO" iw
+
+      - name: 取两个 PR 的最新 diff
+        run: |
+          curl -fsSL "$PR_NET"   -o net.diff
+          curl -fsSL "$PR_BOARD" -o board.diff
+          ls -l net.diff board.diff
+          test "$(wc -c < net.diff)" -gt 5000
+
+      - name: 应用网络补丁（#27052 整包）
+        working-directory: iw
+        run: |
+          git apply -v --3way ../net.diff
+          ls -l target/linux/generic/pending-6.18/795-10-net-dsa-realtek-add-rtl8366ub.patch \
+                target/linux/generic/pending-6.18/795-11-net-mediatek-use-native-dsa-special-tags.patch
+
+      - name: 应用板级补丁（#24237 白名单 5 项）
+        working-directory: iw
+        run: |
+          git apply -v --3way \
+            --include='target/linux/mediatek/dts/mt7987a-glinet-gl-mt5000.dts' \
+            --include='target/linux/mediatek/image/filogic.mk' \
+            --include='target/linux/mediatek/filogic/config-6.18' \
+            --include='target/linux/mediatek/filogic/base-files/lib/upgrade/platform.sh' \
+            --include='target/linux/generic/pending-6.18/999-90-*' \
+            ../board.diff
+          git status --short
+
+      - name: 写入 board.d 映射并校验
+        working-directory: iw
+        run: python3 ../scripts/patch-board.py .
+
+      - name: 生成 .config
+        working-directory: iw
+        run: |
+          printf '%s\n' \
+            'CONFIG_TARGET_mediatek=y' \
+            'CONFIG_TARGET_mediatek_filogic=y' \
+            'CONFIG_TARGET_mediatek_filogic_DEVICE_glinet_gl-mt5000=y' \
+            'CONFIG_TARGET_DEVICE_mediatek_filogic_DEVICE_glinet_gl-mt5000=y' \
+            'CONFIG_PACKAGE_luci=y' \
+            'CONFIG_PACKAGE_luci-ssl=y' > .config
+          make defconfig
+          grep -q '^CONFIG_TARGET_DEVICE_mediatek_filogic_DEVICE_glinet_gl-mt5000=y' .config \
+            || { echo "!! 设备未被选中，检查 filogic.mk 是否生效"; exit 1; }
+          cp .config ../config.seed
+
+      - name: 下载源码包
+        working-directory: iw
+        run: make download -j8 || make download -j1 V=s
+
+      - name: 编译
+        working-directory: iw
+        run: make -j"$(nproc)"
+
+      - name: 汇总产物
+        if: always()
+        run: |
+          mkdir -p out
+          cp -v iw/bin/targets/mediatek/filogic/*.bin            out/ 2>/dev/null || true
+          cp -v iw/bin/targets/mediatek/filogic/*.itb            out/ 2>/dev/null || true
+          cp -v iw/bin/targets/mediatek/filogic/sha256sums       out/ 2>/dev/null || true
+          cp -v iw/bin/targets/mediatek/filogic/config.buildinfo out/ 2>/dev/null || true
+          if [ "${{ inputs.keep_config }}" != "false" ]; then cp -v config.seed out/dot-config.txt; fi
+          ( cd out && sha256sum * > SHA256SUMS.txt ) 2>/dev/null || true
+          ls -lh out
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: immortalwrt-gl-mt5000-${{ github.run_number }}
+          path: out/
+          if-no-files-found: warn
+          retention-days: 14
