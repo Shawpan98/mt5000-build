@@ -7,6 +7,10 @@ on:
         description: "同时上传生成后的 .config"
         type: boolean
         default: true
+      release:
+        description: "编译成功后发布到 Release"
+        type: boolean
+        default: true
   push:
     paths:
       - ".github/workflows/build-gl-mt5000.yml"
@@ -16,10 +20,13 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
+permissions:
+  contents: write
+
 env:
   IW_REPO: https://github.com/immortalwrt/immortalwrt.git
   IW_BRANCH: master
-  # 网络部分：#27052（RTL8366UB DSA 驱动 + mtk native special tag）—— 实测在 ImmortalWrt master 上全部 hunk 可干净应用
+  # 网络部分：#27052（RTL8366UB DSA 驱动 + mtk native special tag）
   PR_NET: https://github.com/openwrt/openwrt/pull/27052.diff
   # 板级部分：#24237（GL-MT5000 设备树 / 镜像定义 / DSA config / platform.sh / PPE offload）
   PR_BOARD: https://github.com/openwrt/openwrt/pull/24237.diff
@@ -74,8 +81,7 @@ jobs:
           git status --short
 
       - name: 写入 board.d 映射并校验
-        working-directory: iw
-        run: python3 ../scripts/patch-board.py .
+        run: python3 "$GITHUB_WORKSPACE/scripts/patch-board.py" iw
 
       - name: 生成 .config
         working-directory: iw
@@ -108,9 +114,12 @@ jobs:
           cp -v iw/bin/targets/mediatek/filogic/*.itb            out/ 2>/dev/null || true
           cp -v iw/bin/targets/mediatek/filogic/sha256sums       out/ 2>/dev/null || true
           cp -v iw/bin/targets/mediatek/filogic/config.buildinfo out/ 2>/dev/null || true
-          if [ "${{ inputs.keep_config }}" != "false" ]; then cp -v config.seed out/dot-config.txt; fi
+          if [ "${{ inputs.keep_config }}" != "false" ] && [ -f config.seed ]; then
+            cp -v config.seed out/dot-config.txt
+          fi
           ( cd out && sha256sum * > SHA256SUMS.txt ) 2>/dev/null || true
           ls -lh out
+          df -h /
 
       - uses: actions/upload-artifact@v4
         if: always()
@@ -119,3 +128,25 @@ jobs:
           path: out/
           if-no-files-found: warn
           retention-days: 14
+
+  release:
+    needs: build
+    if: needs.build.result == 'success' && inputs.release != false
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: immortalwrt-gl-mt5000-${{ github.run_number }}
+          path: out
+
+      - name: 发布到 Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="mt5000-$(date -u +%Y%m%d)-${{ github.run_number }}"
+          ls -lh out
+          gh release create "$TAG" out/* \
+            --repo "$GITHUB_REPOSITORY" \
+            --target "$GITHUB_SHA" \
+            --title "GL-MT5000 sysupgrade ($TAG)" \
+            --notes "ImmortalWrt ${IW_BRANCH} + #27052 + #24237 (whitelist)。设备名 glinet_gl-mt5000，内核 6.18。刷机前先备份原厂分区。"
