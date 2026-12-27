@@ -19,8 +19,13 @@
   - `generic/pending-6.18/999-90-*.patch`（PPE offload，必须排在 797 系列之后，靠 999-90 编号保证）
 - `scripts/patch-board.py` 补 `board.d/02_network` 的 `glinet,gl-mt5000` 分支（该 hunk 上游改的是别的分支位置，直接应用会冲突），并逐项断言上面所有改动真的落地——任一项不满足直接失败，不出半残固件。
 
+## 产物与 Release
+- 每次运行都上传 artifact `immortalwrt-gl-mt5000-<run_number>`，保留 14 天。
+- 编译成功（`make` 全过）后会自动建 Release：tag `mt5000-YYYYMMDD-<run_number>`，附件是 `*.bin`、`*.itb`、`sha256sums`、`config.buildinfo`，永久保存。编译失败则不发布。
+- 需要仓库 Settings → Actions → Workflow permissions 允许读写（workflow 里已声明 `permissions: contents: write`，组织策略为只读时 Release 会 403）。
+
 ## 已知风险
 - 999-90 那个内核补丁的上下文取自 6.18.68 附近；ImmortalWrt 若改过 `mtk_ppe_offload.c`，`make` 会在 patch 阶段报错。报错就把该 `--include` 去掉重跑（DSA 交换本身不受影响，只是少了 PPE 硬件加速）。
-- `DEVICE_PACKAGES` 里的 `mt7987-2p5g-phy-firmware`：ImmortalWrt 其它 filogic 机型也在用，树里存在；若某次 defconfig 报未知包再处理。
+- `DEVICE_PACKAGES` 里的 `mt7987-2p5g-phy-firmware`：核对过 OpenWrt main / ImmortalWrt master / GL mt5000 分支**都没有**这个包；本机 .config 只选了设备+luci，没显式加它，实测未触发。若某次 defconfig 报 `unknown package`，再定向处理，别全局删 `filogic.mk`（10 处引用，会误伤其它机型）。
 - MT5000 无 WiFi，镜像里不带无线驱动属正常。
 - 从 GL 原厂固件直接刷：优先用 U-Boot/tftp，原厂 Web UI 对第三方 sysupgrade 的校验不一定通过。
